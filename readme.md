@@ -39,6 +39,10 @@ A clock that's on time is on line A until its hand reaches :59. Each minute's A 
 
 **Slow clocks (up to 17 minutes slow).** At real minute :59 a slow clock is still on line A, short of its :59 position. The 17-pulse burst advances it until it reaches :59. There the cam moves it to B and it ignores the rest of the burst. At :00 it gets the same B pulse as every other clock, and it's back in step.
 
+**Watch it:** an ITR clock running about 10 minutes slow is swept to :59 by the correction burst, then steps to :00 on the hour.
+
+[![ITR hourly correction burst](media/itr_correction_thumb.jpg)](media/itr_correction.mp4)
+
 **Fast clocks (up to 9 minutes fast).** A fast clock reaches its :59 position early, somewhere between real :50 and :58. It's now on line B, which stays silent through those minutes, so the hand waits at :59. At real :00 the B pulse moves it to :00 along with everything else.
 
 A clock off by more than that, or off by whole hours, needs the **Fast Set** function below. Hourly correction only fixes the minute hand within the hour.
