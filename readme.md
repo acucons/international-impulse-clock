@@ -1,281 +1,203 @@
-# International 3-Wire Impulse Clock Controller (A/B/C) with Web UI
+# International (ITR) 3-Wire Impulse Clock Controller
 
-Raspberry Pi–based controller for a vintage **International (pre-IBM) 3-wire impulse clock** movement.
+A Raspberry Pi master clock for **International Time Recording Co. (ITR)** 3-wire minute-impulse secondary clocks. It drives the A and B lines through a relay board, keeps the clocks self-correcting every hour, and gives you a web page to set them, fast-forward them, or silence them.
 
-This project drives the traditional **A / B / C** system using two relays and provides a built-in **web interface** for monitoring, setting the dial, and performing fast correction.
-
----
-
-## Features
-
-- Correct **International 3-wire impulse logic**
-- Minute-accurate, NTP-disciplined timing
-- Automatic **:59 correction burst**
-- Web UI for:
-  - Live status
-  - Setting the dial reading
-  - **FAST SET** (advance quickly if slow)
-  - **STOP CORRECTION** (immediate cancel)
-  - Manual pulse testing
-- Persistent dial offset storage
-- Designed for unattended, always-on operation
-
-Web UI:
-
-
-http://<raspberry-pi-ip>:8081
-
+ITR was founded in 1900. In 1911 it merged into the Computing-Tabulating-Recording Company, which renamed itself International Business Machines (IBM) in 1924. Its electric time systems carried on as IBM time equipment for decades. This project brings those clocks back into service without the original master clock.
 
 ---
 
-## How the clock logic works
+## Theory of operation
 
-### Normal operation
-- Every minute at `second == 0`
-  - **A pulse** is sent
-- On minutes `00–49`
-  - **B pulse** is also sent
-- At minute `59`
-  - **17 additional A pulses**, spaced **2 seconds apart**
-  - This occurs **once per hour**
+### The 3-wire system
 
-The **C wire** is the common return and is **not switched** by the Pi.
+Each secondary clock has one impulse coil and three wires:
 
----
+| Line | Function |
+|---|---|
+| **A** | Normal minute line |
+| **B** | "Hold" line used around the top of the hour |
+| **C** | Common return (never switched) |
 
-## FAST SET behavior (Web UI)
+Each pulse on the line the coil is connected to advances the minute hand one step. Inside the movement, a **cam on the minute arbor** decides which line the coil listens to:
 
-FAST SET dynamically aligns the dial with system time:
+- For most of the hour, the coil is connected to **A**.
+- When the minute hand reaches **:59**, the cam moves the coil over to **B**.
 
-- **If the dial is behind**
-  - Advances using **A + B together** every 2 seconds
-  - Recomputes remaining offset each pulse so elapsed real time is accounted for
-- **If the dial is ahead**
-  - The clock cannot reverse
-  - Controller **STALLS** (skips normal minute pulses) until time catches up
-- **STOP CORRECTION**
-  - Immediately cancels FAST SET
-  - De-energizes all relays
+That cam is what lets one master correct every clock on the circuit each hour, without any clock having to report its position.
 
-The controller tracks the dial using an **offset in minutes**:
+### Pulse schedule
 
+| Real time | Line A | Line B |
+|---|---|---|
+| Minutes :00 to :49 | 1 pulse at :00 seconds | 1 pulse right after the A pulse |
+| Minutes :50 to :58 | 1 pulse | — (silent) |
+| Minute :59 | 1 pulse, then a **correction burst** of 17 pulses, 2 s apart | — (silent) |
 
+A clock that's on time is on line A until its hand reaches :59. Each minute's A pulse moves it forward, and the B pulse that follows does nothing because the coil isn't connected to B. At :59 the cam moves it to B, so the correction burst on A doesn't affect it. At :00 the A pulse is ignored, the B pulse moves the hand to :00, and the cam puts the coil back on A.
 
-dial_minutes = system_minutes + offset_minutes (mod 720)
+### Hourly self-correction
 
+**Slow clocks (up to 17 minutes slow).** At real minute :59 a slow clock is still on line A, short of its :59 position. The 17-pulse burst advances it until it reaches :59. There the cam moves it to B and it ignores the rest of the burst. At :00 it gets the same B pulse as every other clock, and it's back in step.
 
-Offset is saved to:
+**Fast clocks (up to 9 minutes fast).** A fast clock reaches its :59 position early, somewhere between real :50 and :58. It's now on line B, which stays silent through those minutes, so the hand waits at :59. At real :00 the B pulse moves it to :00 along with everything else.
 
+A clock off by more than that, or off by whole hours, needs the **Fast Set** function below. Hourly correction only fixes the minute hand within the hour.
 
-~/master-clock/international_state.json
+### Why Fast Set pulses A and B together
 
+During Fast Set the controller pulses **A and B at the same time**, every 2 seconds. Whatever position the cam is in, the coil gets the pulse, so every pulse advances every clock exactly one minute. That makes advancing a known number of minutes reliable, including through the :59 position.
 
----
+### How the software knows where the hands are
 
-## Hardware
+The clocks don't report their position, so the program **models** it:
 
-### Required
-- Raspberry Pi (Pi 3 / 4 / 5 recommended)
-- Relay board (Waveshare or similar)
-- Clock power supply (commonly 24 VDC — verify your movement)
+```
+estimated dial = system time + offset      (in minutes, on a 12-hour dial)
+```
 
-### GPIO mapping (default)
-- **Relay A** → GPIO26
-- **Relay B** → GPIO20
-- **C** → common return (not switched)
+- **Set Dial:** you type what the dial reads, and the program stores the offset.
+- **Normal minute tick:** the dial and real time both advance one minute, so the offset doesn't change.
+- **Fast Set pulse:** the dial advances and real time doesn't, so offset +1.
+- **A minute with no pulse** (stall, quiet mode, or a minute spent during Fast Set): real time advances and the dial doesn't, so offset −1.
 
-Most Waveshare relay boards are **active-low**  
-(GPIO LOW = relay ON).  
-This is supported in software.
+When you press **Fast Set**, the program looks at how far the dial is from real time:
 
----
+- **Slow by up to 6 hours:** it sends A+B pulses until the estimate matches real time. It keeps recalculating while it runs, so the minutes that pass during the fast set get made up too. A 6-hour catch-up takes about 12½ minutes.
+- **Fast (slow by more than 6 hours):** it sends no pulses. It **stalls**, holding the dial while real time catches up.
 
-## Electrical notes (important)
+**STOP CORRECTION** cancels a fast set or a stall that's in progress.
 
-- You are switching **inductive loads**
-- Use:
-  - Proper enclosure
-  - Strain relief
-  - Appropriately fused supply
-- If you see EMI issues or contact wear:
-  - Add inductive suppression (diode / TVS as appropriate)
-- Raspberry Pi and clock coils should ideally use **separate power supplies**
+### Persistence, outages and restarts
 
-This project is intended for experienced hobbyists or professionals familiar with relay-driven electromechanical systems.
+After every change, the program writes the **estimated dial reading** (not just the offset) to `international_state.json`. It writes to a temporary file first and swaps it in, so a power cut can't leave a half-written file.
 
----
-# International 3-Wire Impulse Clock Controller (A/B/C) with Web UI
+If the Pi loses power or restarts, the clocks stop too, because nothing is pulsing them. On startup the program reloads the last dial reading, works out how far behind the clocks now are, and starts a fast set automatically (`AUTO_CATCH_UP_ON_START`).
 
-Raspberry Pi–based controller for vintage **International (pre-IBM) 3-wire impulse clocks**.
+### Quiet mode
 
-This project reproduces the original International master clock logic using modern hardware, driving **A / B / C** impulse movements via relays and providing a built-in **web interface** for monitoring and correction.
+**Suspend** stops all pulses, including the hourly correction, so the clocks are silent. The program keeps counting the minutes, so the dial estimate stays right. After **Resume**, press **Fast Set** to catch up.
 
----
+### Daylight saving time
 
-## Features
+At a DST change the Pi's clock jumps an hour but the hands don't. The program notices that the UTC offset changed, adjusts its estimate, and starts a fast set automatically (`AUTO_DST`):
 
-- Correct International **A / B / C** impulse behavior
-- NTP-disciplined minute timing
-- Automatic **:59 correction burst**
-- Web UI for:
-  - Live status display
-  - Setting the dial reading
-  - **FAST SET** (advance quickly if slow)
-  - **STOP CORRECTION** (immediate cancel)
-  - Manual pulse testing
-- Persistent dial offset storage
-- Designed for unattended, always-on operation
+- **Spring forward:** the dial is now an hour slow, so it advances 60 minutes.
+- **Fall back:** the dial is now an hour fast, so it stalls for 60 minutes.
 
-Web UI:
-http://<raspberry-pi-ip>:8081
-
-markdown
-Copy code
-
----
-
-## How the clock logic works
-
-### Normal operation
-- Every minute at `second == 0`
-  - **A pulse** is sent
-- On minutes `00–49`
-  - **B pulse** is also sent
-- At minute `59`
-  - **17 additional A pulses**, spaced **2 seconds apart**
-  - This occurs **once per hour**
-
-The **C wire** is the common return and is **not switched** by the Raspberry Pi.
-
-This behavior mirrors the original electromechanical International master clocks and mechanical correction cams.
-
----
-
-## FAST SET behavior (Web UI)
-
-FAST SET dynamically aligns the clock dial with system time:
-
-- **If the dial is behind**
-  - Advances using **A + B together** every 2 seconds
-  - Remaining offset is recalculated each pulse so elapsed real time is accounted for
-- **If the dial is ahead**
-  - The clock cannot reverse
-  - The controller **STALLS** (skips normal minute pulses) until real time catches up
-- **STOP CORRECTION**
-  - Immediately cancels FAST SET
-  - De-energizes all relays
-
-The controller tracks the dial using an offset:
-
-dial_minutes = system_minutes + offset_minutes (mod 720)
-
-csharp
-Copy code
-
-Offset state is stored in:
-~/master-clock/international_state.json
-
-yaml
-Copy code
+The Pi's time zone must be set correctly (`sudo raspi-config` → Localisation → Timezone), and the Pi needs NTP for accurate time.
 
 ---
 
 ## Hardware
 
-### Required
-- Raspberry Pi (Pi 3 / 4 / 5 recommended)
-- Relay board (Waveshare or similar)
-- Clock power supply (commonly 24 VDC — verify your movement)
+- Raspberry Pi with Raspberry Pi OS (Bookworm or later; Python 3.10+)
+- **Waveshare RPi Relay Board** (3-channel HAT)
+- **24 VDC** power supply sized for the total coil current of all the clocks on the circuit
+- ITR 3-wire minute-impulse secondary clock(s)
 
-### GPIO mapping (default)
-- **Relay A** → GPIO26
-- **Relay B** → GPIO20
-- **C** → common return (not switched)
+### Relay assignments
 
-Most Waveshare relay boards are **active-low**  
-(GPIO LOW = relay ON), which is supported by the software.
+| Waveshare channel | Pi GPIO (BCM) | Function |
+|---|---|---|
+| CH1 | GPIO26 | Line A |
+| CH2 | GPIO20 | Line B |
+| CH3 | GPIO21 | Spare |
+
+The Waveshare board is **active-low**: a LOW GPIO energizes the relay. That's set with `RELAY_ACTIVE_HIGH = False`.
+
+### Wiring
+
+```
+ 24 VDC (+) ──┬── CH1 COM      CH1 NO ─────────── Line A ─┐
+              └── CH2 COM      CH2 NO ─────────── Line B ─┤  clock(s)
+ 24 VDC (−) ───────────────────────────────────── Line C ─┘
+```
+
+Clocks are wired in **parallel** on A, B and C.
+
+**Recommended:** put a flyback diode (for example 1N4007) from each of A and B to C, **cathode toward A/B**. The impulse coils are inductive, and without suppression the relay contacts arc each time they open.
 
 ---
 
-## Electrical & safety notes
+## Installation
 
-- This system switches **inductive loads**
-- Use:
-  - Proper enclosure
-  - Strain relief
-  - Appropriately fused supply
-- For EMI or contact wear issues:
-  - Add inductive suppression (diode / TVS as appropriate)
-- Raspberry Pi and clock coils should ideally use **separate power supplies**
-
-This project assumes familiarity with relay-driven electromechanical systems.
-
----
-
-## Software setup
-
-Install dependencies:
 ```bash
-pip install -r requirements.txt
-Run manually:
+sudo apt update
+sudo apt install -y python3-gpiozero python3-flask git
 
-bash
-Copy code
-python international_clock_daemon_web.py
-Then open:
+cd ~
+git clone https://github.com/acucons/international-impulse-clock.git
+cd international-impulse-clock
+```
 
-cpp
-Copy code
-http://<raspberry-pi-ip>:8081
-Running as a systemd service (optional)
-This repository includes a generic systemd unit file for permanent installations.
+Test it in the foreground first:
 
-Notes
-The service assumes installation in:
+```bash
+python3 international_clock_daemon_web.py
+```
 
-bash
-Copy code
-/opt/international-impulse-clock
-The service runs as a dedicated system user:
+Open `http://<pi-ip>:8081`, use **Pulse test** to confirm A and B fire the right relays, then stop with Ctrl-C.
 
-lua
-Copy code
-international-clock
-You may edit the service file to suit your system.
+### Run as a service
 
-Example installation
-bash
-Copy code
-sudo useradd --system --no-create-home international-clock
-sudo mkdir /opt/international-impulse-clock
-sudo cp -r * /opt/international-impulse-clock
-sudo chown -R international-clock:international-clock /opt/international-impulse-clock
+Edit `international-clock.service` and set `User=` and the paths to match your install. Then:
 
-sudo cp systemd/international-clock.service /etc/systemd/system/
+```bash
+sudo cp international-clock.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable international-clock.service
-sudo systemctl start international-clock.service
-View logs:
+sudo systemctl enable --now international-clock.service
+journalctl -u international-clock.service -f      # live log
+```
 
-bash
-Copy code
-journalctl -u international-clock.service -f
-GPIO permissions may require adding the service user to the gpio group or running as root, depending on OS configuration.
+---
 
-Repository layout
-lua
-Copy code
-international-impulse-clock/
-├── international_clock_daemon_web.py
-├── README.md
-├── LICENSE
-├── requirements.txt
-└── systemd/
-    └── international-clock.service
-License
-MIT License — see LICENSE
+## Using it
 
-Notes
-This controller was designed specifically for International / IBM-era impulse movements using the A/B/C system and real mechanical correction cams.
-Behavior intentionally mirrors the original electromechanical master clocks.
+1. Open `http://<pi-ip>:8081`.
+2. Under **Enter what the dial reads now**, type the time shown on the clock face (for example `4:37`) and press **Set Dial**.
+3. Press **FAST SET**. A slow clock is advanced and a fast clock is held until real time catches up.
+4. From then on the clock runs and corrects itself every hour.
 
+**Pulse test** fires A, B or A+B so you can check the wiring. Test pulses move the hands without updating the estimate, so enter the dial reading again afterwards.
+
+---
+
+## Configuration
+
+All settings are constants at the top of `international_clock_daemon_web.py`:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `A_GPIO` / `B_GPIO` | GPIO26 / GPIO20 | Relay pins for lines A and B |
+| `RELAY_ACTIVE_HIGH` | False | False for the Waveshare board |
+| `MINUTE_PULSE_WIDTH_SEC` | 1.0 | Width of each normal minute pulse |
+| `CORRECTION_PULSES` | 17 | Pulses in the :59 correction burst (the most minutes slow it can fix) |
+| `CORRECTION_INTERVAL_SEC` / `_PULSE_WIDTH_SEC` | 2.0 / 0.5 | Burst timing |
+| `FAST_SET_INTERVAL_SEC` / `_PULSE_WIDTH_SEC` | 2.0 / 0.6 | Fast Set timing |
+| `FAST_SET_MAX_PULSES` / `_MAX_SECONDS` | 400 / 2400 | Safety limits |
+| `AUTO_DST` | True | Re-align automatically at DST changes |
+| `AUTO_CATCH_UP_ON_START` | True | Catch up automatically after a restart or outage |
+| `WEB_PORT` | 8081 | Web UI port |
+
+The state file location can be overridden with the `INTL_CLOCK_STATE` environment variable.
+
+---
+
+## Limitations
+
+- **The dial position is estimated, not measured.** If the hands are moved by hand, or a clock misses pulses, enter the dial reading again.
+- **The 24 VDC supply isn't monitored.** If it fails while the Pi stays up, the program keeps counting minutes the clocks never received. Hourly correction recovers up to 17 minutes; beyond that, enter the dial reading again.
+- **The web UI has no login.** Keep it on a trusted LAN.
+- The model covers a 12-hour dial.
+
+---
+
+## Credits
+
+Invaluable ITR operational details provided by J. Alan Bloore from his numerous YouTube postings.
+
+See also [hharte/master-clock](https://github.com/hharte/master-clock), a Raspberry Pi controller for Standard Electric Time Co. AR2A impulse movements.
+
+## License
+
+MIT. See `LICENSE.txt`. See also `disclaimer.txt`.
